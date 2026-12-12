@@ -5,15 +5,15 @@
 分成两步而不是一个纯 HTTP 脚本，是被目标站的两个限制逼出来的：
 
 1. **传输层**：该站的章节页对非浏览器客户端在 TLS/SNI 层直接重置连接（`ConnectionResetError 10054`），`requests` / `curl` 都拿不到 HTML。浏览器手里已经有可用连接，于是把抓取放在浏览器里做。
-2. **正文混淆**：正文不是正常汉字，而是私有区码位（U+E000 起），靠每章各自的 `AntiScraping*.woff2` 字体映射回真字。**字体必须跟正文一起保存**，否则事后无从还原——这也是为什么打包成 JSON 而不是直接存 txt。
+2. **正文混淆**：正文里约 **68%** 的汉字被替换成**辅助平面的生僻字**（实测码位 U+20000～U+2A6DD，全部落在 CJK 扩展 B 区，不是私有区），每章一套 924 字的替换表，靠该章自己的 `AntiScraping*.woff2` 字体映射回真字。**字体必须跟正文一起保存**，否则事后无从还原——这也是为什么打包成 JSON 而不是直接存 txt。
 
 ## 工作流
 
 ```
-浏览器（打开目录页，F12 → Console）
+浏览器（打开该书任一页面，F12 → Console）
    └── 粘贴 bundle_full.js
-         ├── 读 .pagination 分页提示
-         ├── 逐页试探 /catalog/2、/catalog/3… 收集全本目录
+         ├── 读 .pagination 分页提示（仅作参考，读不到也能抓）
+         ├── 逐页试探 /catalog/2、/catalog/3… 直到某页无新章，收集全本目录
          ├── 逐章 fetch 正文 HTML + 找到该章 woff2（转 base64）
          └── 每 BATCH(100) 章下载一个 bundle_<slug>_<起>_<止>.json
 
@@ -26,9 +26,9 @@
 
 **第一步：浏览器抓包**
 
-1. 打开目标站该书的**目录页**（网址以 `/catalog` 结尾）
+1. 打开目标站该书的任意页面（目录页 `/catalog` 最稳；在章节页运行也行，脚本会自己请求目录）
 2. `F12` → Console，整段粘贴 `bundle_full.js`，回车
-3. 等进度日志跑完，会陆续下载多个 `bundle_<slug>_<起>_<止>.json`
+3. 等进度日志跑完，会陆续下载多个 `bundle_<slug>_<起>_<止>.json`。**首次运行浏览器通常会拦「下载多个文件」，要在地址栏右侧点允许**，否则只有第一个包落地
 
 脚本顶部可调参数：
 
@@ -42,7 +42,9 @@ const BOOK_NAME = '', AUTHOR = '';  // 书名/作者识别错了才手填
 **第二步：本地解码**
 
 ```bash
-pip install fonttools brotli
+# Python 3.9+（fonttools 的要求）；实测 3.14.6 正常，brotli 有 cp314 wheel
+# 若 pip 报 "No matching distribution"，先 pip install -U pip 再试
+pip install -r requirements.txt   # 等价于 pip install "fonttools>=4.40" "brotli>=1.1"
 
 # 默认读 ~/Downloads 下的 bundle_*.json
 python decode_bundles.py
@@ -64,7 +66,7 @@ python decode_bundles.py --out "我的书.txt"
 2. 从 `/catalog/2` 开始逐页试探，**某页去重后没有新章节就停**（不靠页数猜，靠内容判断）
 3. 兜底上限 `max(50, 提示页数 + 5)`，防止 URL 拼错时无限循环
 
-正文按 `BATCH=100` 章分包下载。分包不是缺陷而是必需——一次 3000 章的大 JSON 浏览器容易在 Blob 生成或下载环节失败。解码端按 `slug + 章号` 合并去重，**分几包、抓几次都不影响结果**：
+正文按 `BATCH=100` 章分包下载。分包不是可选项：实测每章约 **165 KB**，其中字体 base64 占 **93%**，一本 3000 章的书打成单包会接近 **480 MB**，浏览器那一侧不现实。解码端按 `slug + 章号` 合并去重，**分几包、抓几次都不影响结果**：
 
 ```bash
 # 只抓了 1-300 章，后来改了 START=301 再抓一次
@@ -84,7 +86,7 @@ python decode_bundles.py --dir "D:/downloads"
     {
       "no": 1,
       "title": "第一章 xxx",
-      "text": "私有区乱码正文…",
+      "text": "辅助平面乱码正文（U+20000 起的生僻字）…",
       "font": { "b64": "<woff2 的 base64>", "url": "https://站点/.../AntiScraping.woff2" }
     }
   ]
@@ -96,7 +98,7 @@ python decode_bundles.py --dir "D:/downloads"
 关键点：这类站点的字体不是「把字形画成别的样子」，而是**把真字的 glyph 换到另一个码位上**。woff2 的 `cmap` 表里，glyph 名直接写着真字的 Unicode：
 
 ```
-码位 U+E12A  ->  glyph 名 uni6B7B  ->  真字「死」(U+6B7B)
+乱码字 U+269A2  ->  glyph 名 uni5F02  ->  真字「异」(U+5F02)
 ```
 
 所以解码不需要图像识别，也不需要猜，读表就行：
@@ -109,9 +111,9 @@ for cp, glyph_name in cmap.items():
         mp[cp] = chr(int(m.group(1), 16))
 ```
 
-实测单个章节字体的 cmap 有 924 条映射，`uniXXXX` 命名率 100%。每章字体不同，所以字体必须逐章保存、逐章解码——拿一章的映射表套另一章会错字。
+实测每章的 cmap 都是 924 条映射、`uniXXXX` 命名率 100%。更关键的是**同一码位在不同章会映射到不同真字**：收集到的 22,783 个码位里有 7,547 个（33%）存在这种冲突，例如 U+2001E 在一章是「为」、另一章是「找」。所以字体必须逐章保存、逐章解码，套别的章的映射表会大面积出错。
 
-解码后统计「未映射字符」：0 表示正文完整；有残留通常是 `findFont` 失败（控制台会打印 `字体未取到`）或字体 glyph 命名不规范。
+解码后统计未映射的辅助平面字符：为 0 表示所有乱码字都已还原；有残留通常是 `findFont` 失败（控制台会打印 `字体未取到`）或字体 glyph 命名不规范。
 
 ## 已知限制
 
@@ -120,7 +122,8 @@ for cp, glyph_name in cmap.items():
 - 目录页数提示读不到、且书超过 50 页时，可能被兜底上限截断（把 `HARD_CAP` 调大即可）
 - 依赖浏览器环境：必须在目标站页面内运行，跨域与登录态由浏览器现有会话承担
 - 正文容器默认 `div.reader-content` / `article`，换站需确认选择器
-- 需要 Node 14+ 时代的浏览器特性（`fetch`、`DOMParser`、`Blob`），现代 Chrome/Edge 均可
+- 需要较新的 Chrome / Edge（依赖 `fetch`、`DOMParser`、`Blob`），老内核浏览器不支持
+- 一次抓取会触发多次文件下载，被拦时只落地第一个包，需在浏览器里允许该站点多文件下载
 
 ## 免责声明
 
