@@ -1,0 +1,3 @@
+# 只解析字体 cmap，不需要浏览器
+fonttools>=4.40
+brotli>=1.1      # woff2 解压依赖

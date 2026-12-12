@@ -1,0 +1,19 @@
+# 抓下来的数据包（体积大 + 含正文，绝不提交）
+bundle_*.json
+*.json
+
+# 解码产物
+*.txt
+!requirements.txt
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
